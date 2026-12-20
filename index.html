@@ -845,12 +845,16 @@
 
   // Fallbacks if an API is unreachable (clearly flagged in the status badge).
   const FALLBACK_PRICE      = 95000;
-  const FALLBACK_DIFFICULTY = 121.5e12;
+  // Last observed network difficulty (F2Pool settlement records, 2026-11-30).
+  // Only used when every live source is unreachable; a stale value here
+  // silently overstates income, so refresh it when you touch this file.
+  const FALLBACK_DIFFICULTY = 145.09e12;
 
   // ── Live state ────────────────────────────────────────────────────────
   let btcPrice   = null;
   let difficulty = null;
   let priceLive = false, diffLive = false;
+  let diffSource = null;    // which host answered for difficulty
   let blockHeight = null;   // drives the halving schedule
 
   // ── Wallet state (addresses live in localStorage only — never in code) ─
@@ -1381,23 +1385,65 @@
     return v;
   }
 
-  async function fetchDifficulty() {
-    const res = await fetch("https://blockchain.info/q/getdifficulty?cors=true",
-      { cache: "no-store" });
-    if (!res.ok) throw new Error("Blockchain.info " + res.status);
-    const v = parseFloat(await res.text());
-    if (!Number.isFinite(v) || v <= 0) throw new Error("Blockchain.info: bad payload");
-    return v;
+  // mempool.space publishes difficulty in more than one place and the payload
+  // shapes have changed over time, so accept whichever known field carries a
+  // usable number rather than betting on a single one.
+  function pickDifficulty(d) {
+    if (Number.isFinite(d?.currentDifficulty)) return d.currentDifficulty;          // /mining/hashrate/*
+    if (Array.isArray(d) && Number.isFinite(d[0]?.difficulty)) return d[0].difficulty;  // /blocks
+    if (Number.isFinite(d?.difficulty)) return d.difficulty;
+    return NaN;
   }
 
-  async function fetchBlockHeight() {
-    const res = await fetch("https://blockchain.info/q/getblockcount?cors=true",
-      { cache: "no-store" });
-    if (!res.ok) throw new Error("Blockchain.info height " + res.status);
-    const v = parseInt((await res.text()).trim(), 10);
-    if (!Number.isFinite(v) || v <= 0) throw new Error("Blockchain.info: bad height");
-    return v;
+  // Try each source in turn and return the first usable value. A blocked or
+  // CORS-rejected fetch rejects with a TypeError rather than returning a status,
+  // so every attempt is caught on its own and the reasons are surfaced together
+  // only when all of them fail.
+  async function firstLiveValue(what, sources, onSource) {
+    const errs = [];
+    for (const [name, url, extract] of sources) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const v = await extract(res);
+        if (!Number.isFinite(v) || v <= 0) throw new Error("bad payload");
+        if (onSource) onSource(name);
+        return v;
+      } catch (e) {
+        errs.push(name + ": " + e.message);
+      }
+    }
+    if (onSource) onSource(null);
+    throw new Error(what + " unavailable — " + errs.join("; "));
   }
+
+  // Difficulty is load-bearing: every income figure scales inversely with it, so
+  // a single unreachable host must not quietly drop the page onto a hardcoded
+  // constant.
+  const DIFFICULTY_SOURCES = [
+    ["Blockchain.info", "https://blockchain.info/q/getdifficulty?cors=true",
+      async r => parseFloat(await r.text())],
+    ["mempool.space", "https://mempool.space/api/v1/mining/hashrate/3d",
+      async r => pickDifficulty(await r.json())],
+    ["mempool.space", "https://mempool.space/api/blocks",
+      async r => pickDifficulty(await r.json())],
+  ];
+
+  const fetchDifficulty = () =>
+    firstLiveValue("difficulty", DIFFICULTY_SOURCES, name => { diffSource = name; });
+
+  // Block height drives the halving date. Without it the projection falls back
+  // to a hardcoded halving, so it gets the same failover as difficulty.
+  const HEIGHT_SOURCES = [
+    ["Blockchain.info", "https://blockchain.info/q/getblockcount?cors=true",
+      async r => parseInt((await r.text()).trim(), 10)],
+    ["mempool.space", "https://mempool.space/api/blocks/tip/height",
+      async r => parseInt((await r.text()).trim(), 10)],
+    ["mempool.space", "https://mempool.space/api/blocks",
+      async r => { const d = await r.json(); return Array.isArray(d) ? d[0]?.height : NaN; }],
+  ];
+
+  const fetchBlockHeight = () => firstLiveValue("block height", HEIGHT_SOURCES);
 
   // ── Wallet: read-only on-chain totals ─────────────────────────────────
   async function fetchWalletTotal(addrs) {
@@ -1781,7 +1827,8 @@
       text.textContent = "Estimated — " + stale + " offline, using fallback";
     }
     $("kpiPriceSource").textContent = priceLive ? "CoinGecko · USD spot" : "Fallback estimate · CoinGecko offline";
-    $("kpiDiffSource").textContent  = diffLive ? "Blockchain.info · live" : "Fallback estimate · Blockchain.info offline";
+    $("kpiDiffSource").textContent  = diffLive ? (diffSource || "Live") + " · live"
+      : "Fallback estimate · all sources offline";
     $("lastUpdated").textContent =
       "Updated " + new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   }

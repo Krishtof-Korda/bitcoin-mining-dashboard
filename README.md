@@ -132,8 +132,8 @@ adjustments (roughly every two weeks). Nothing here is financial or tax advice.
 | Data | Source | Cadence |
 |---|---|---|
 | BTC spot price | [CoinGecko](https://www.coingecko.com) simple price API | every 60 s |
-| Network difficulty | [Blockchain.info](https://blockchain.info) query API | every 60 s |
-| Block height (halving date) | Blockchain.info query API | every 60 s |
+| Network difficulty | [Blockchain.info](https://blockchain.info) query API, falling back to [mempool.space](https://mempool.space) | every 60 s |
+| Block height (halving date) | Blockchain.info query API, falling back to mempool.space | every 60 s |
 | Price history ≤ 1 year | CoinGecko market chart API | 5 min cache per range |
 | Price history > 1 year | Blockchain.info charts API | 5 min cache per range |
 | On-chain wallet totals | Blockchain.info, falling back to [mempool.space](https://mempool.space) | every 60 s |
