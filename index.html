@@ -692,7 +692,9 @@
       <div class="details-h">Methodology</div>
       <p class="methodology">
         Live data: <a href="https://www.coingecko.com" rel="noopener">CoinGecko</a> (BTC/USD) and
-        <a href="https://blockchain.info" rel="noopener">Blockchain.info</a> (network difficulty), refreshed every 60&nbsp;seconds.
+        <a href="https://mempool.space" rel="noopener">mempool.space</a> (network difficulty and block
+        height), falling back to <a href="https://blockchain.info" rel="noopener">Blockchain.info</a>,
+        refreshed every 60&nbsp;seconds.
         Daily yield = fleet hashrate × 86,400&nbsp;s × block reward ÷ (difficulty × 2³²), net of the pool fee,
         using the contract parameters set above.
         Price history: CoinGecko market chart (ranges up to 1 year) and Blockchain.info charts
@@ -1420,11 +1422,19 @@
   // Difficulty is load-bearing: every income figure scales inversely with it, so
   // a single unreachable host must not quietly drop the page onto a hardcoded
   // constant.
+  //
+  // mempool.space leads because blockchain.info's legacy /q/ endpoints have been
+  // answering 503, and a failed first attempt cannot be hidden: the browser logs
+  // every rejected request itself, before our catch ever runs. blockchain.info
+  // stays on as a genuine fallback rather than being dropped — an outage is not
+  // a reason to go back to a single source. The second entry is deliberately on
+  // the *other* host, since the usual failure is host-level (outage, CORS, a
+  // blocked domain) rather than endpoint-level.
   const DIFFICULTY_SOURCES = [
-    ["Blockchain.info", "https://blockchain.info/q/getdifficulty?cors=true",
-      async r => parseFloat(await r.text())],
     ["mempool.space", "https://mempool.space/api/v1/mining/hashrate/3d",
       async r => pickDifficulty(await r.json())],
+    ["Blockchain.info", "https://blockchain.info/q/getdifficulty?cors=true",
+      async r => parseFloat(await r.text())],
     ["mempool.space", "https://mempool.space/api/blocks",
       async r => pickDifficulty(await r.json())],
   ];
@@ -1435,9 +1445,9 @@
   // Block height drives the halving date. Without it the projection falls back
   // to a hardcoded halving, so it gets the same failover as difficulty.
   const HEIGHT_SOURCES = [
-    ["Blockchain.info", "https://blockchain.info/q/getblockcount?cors=true",
-      async r => parseInt((await r.text()).trim(), 10)],
     ["mempool.space", "https://mempool.space/api/blocks/tip/height",
+      async r => parseInt((await r.text()).trim(), 10)],
+    ["Blockchain.info", "https://blockchain.info/q/getblockcount?cors=true",
       async r => parseInt((await r.text()).trim(), 10)],
     ["mempool.space", "https://mempool.space/api/blocks",
       async r => { const d = await r.json(); return Array.isArray(d) ? d[0]?.height : NaN; }],

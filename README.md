@@ -17,7 +17,8 @@ and difficulty at runtime; your own figures stay in your browser.*
   hashrate, capital, prepaid power, pool fee, tax rates and start date. Pills at the top switch
   between **All** and any individual contract, and the whole page re-renders for the selection.
   Income is computed per contract and summed, never blended, so staggered start dates stay correct.
-- **Live KPIs** — BTC price (CoinGecko) and network difficulty (Blockchain.info), refreshed every
+- **Live KPIs** — BTC price (CoinGecko) and network difficulty (mempool.space, falling back to
+  Blockchain.info), refreshed every
   60 seconds, with estimated daily and monthly income net of your pool fee. If an API is
   unreachable the dashboard falls back to clearly flagged estimates instead of breaking.
 - **Price history chart** — hand-rolled SVG, no chart library. Defaults to "since your contract
@@ -132,8 +133,8 @@ adjustments (roughly every two weeks). Nothing here is financial or tax advice.
 | Data | Source | Cadence |
 |---|---|---|
 | BTC spot price | [CoinGecko](https://www.coingecko.com) simple price API | every 60 s |
-| Network difficulty | [Blockchain.info](https://blockchain.info) query API, falling back to [mempool.space](https://mempool.space) | every 60 s |
-| Block height (halving date) | Blockchain.info query API, falling back to mempool.space | every 60 s |
+| Network difficulty | [mempool.space](https://mempool.space), falling back to [Blockchain.info](https://blockchain.info) | every 60 s |
+| Block height (halving date) | mempool.space, falling back to Blockchain.info query API | every 60 s |
 | Price history ≤ 1 year | CoinGecko market chart API | 5 min cache per range |
 | Price history > 1 year | Blockchain.info charts API | 5 min cache per range |
 | On-chain wallet totals | Blockchain.info, falling back to [mempool.space](https://mempool.space) | every 60 s |
