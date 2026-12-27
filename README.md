@@ -105,6 +105,11 @@ dailyBTC = fleetTH/s × 10¹² × 86,400 s × blockReward
 
 Monthly income is the daily run-rate × 30.44 (average days per month).
 
+**Mined to date** integrates that same yield across historical difficulty epochs from
+[mempool.space](https://mempool.space) (`/api/v1/mining/hashrate/all`, falling back to `/3y`),
+so a later retarget does not rewrite earlier days. If the history endpoint is unavailable,
+the dashboard falls back to today's live rate times days elapsed.
+
 **Forward projections** step month by month rather than extrapolating a flat rate. Each month
 applies the block reward in effect then (halving every 210,000 blocks — the date is derived from
 the live block height at ~10 min/block), compounds your assumed difficulty drift, and drops a
@@ -134,6 +139,7 @@ adjustments (roughly every two weeks). Nothing here is financial or tax advice.
 |---|---|---|
 | BTC spot price | [CoinGecko](https://www.coingecko.com) simple price API | every 60 s |
 | Network difficulty | [mempool.space](https://mempool.space), falling back to [Blockchain.info](https://blockchain.info) | every 60 s |
+| Historical difficulty epochs | [mempool.space](https://mempool.space) hashrate history (`/all`, then `/3y`) | 5 min cache, or when live difficulty retargets |
 | Block height (halving date) | mempool.space, falling back to Blockchain.info query API | every 60 s |
 | Price history ≤ 1 year | CoinGecko market chart API | 5 min cache per range |
 | Price history > 1 year | Blockchain.info charts API | 5 min cache per range |
