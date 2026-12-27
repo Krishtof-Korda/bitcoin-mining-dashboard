@@ -448,7 +448,7 @@
 
     <div class="legend">
       <div class="key"><span class="swatch tax"></span><span class="k-label">Tax savings</span><span class="k-value" id="legendTax">$60,564</span></div>
-      <div class="key"><span class="swatch accrued"></span><span class="k-label">Mined to date (est.)</span><span class="k-value" id="legendAccrued">—</span></div>
+      <div class="key" title="Integrated across historical network difficulty since each contract started"><span class="swatch accrued"></span><span class="k-label">Mined to date (est.)</span><span class="k-value" id="legendAccrued">—</span></div>
       <div class="key" id="legendOnchain" hidden><span class="swatch onchain"></span><span class="k-label">On-chain received</span><span class="k-value" id="legendOnchainVal">—</span></div>
       <div class="key" id="legendSched" hidden><span class="swatch scheduled"></span><span class="k-label">Tax savings (scheduled)</span><span class="k-value" id="legendSchedVal">—</span></div>
       <div class="key"><span class="swatch remaining"></span><span class="k-label">Remaining</span><span class="k-value" id="legendRemaining">—</span></div>
@@ -561,7 +561,7 @@
           <tr><th>In-service date</th><td class="num"><input id="cfgDate" data-key="startDate" type="date" aria-label="In-service date"></td></tr>
           <tr><th>Contract term (months of prepaid hosting)</th><td class="num"><input id="cfgTerm" data-key="termMonths" type="number" min="1" max="240" step="1" aria-label="Contract term in months"></td></tr>
           <tr><th>Days in service</th><td class="num" id="tblDays">—</td></tr>
-          <tr><th>Estimated income to date, pre-tax (daily yield × days elapsed)</th><td class="num" id="tblAccrued">—</td></tr>
+          <tr><th>Estimated income to date, pre-tax (integrated across historical difficulty)</th><td class="num" id="tblAccrued">—</td></tr>
           <tr><th id="tblMiningTaxLabel">Ordinary income tax on mined BTC</th><td class="num tax-owed" id="tblMiningTax">—</td></tr>
           <tr><th>Mining income after tax (conservative reference)</th><td class="num" id="tblAfterTax">—</td></tr>
           <tr id="rowActual" hidden><th>Actual mined on-chain, pre-tax (tracked wallet)</th><td class="num" id="tblActual">—</td></tr>
@@ -697,6 +697,9 @@
         refreshed every 60&nbsp;seconds.
         Daily yield = fleet hashrate × 86,400&nbsp;s × block reward ÷ (difficulty × 2³²), net of the pool fee,
         using the contract parameters set above.
+        Mined to date is integrated epoch by epoch from mempool.space historical difficulty, so a later
+        retarget does not rewrite earlier days. If that history is unavailable, the estimate falls back
+        to today's live rate times days elapsed.
         Price history: CoinGecko market chart (ranges up to 1 year) and Blockchain.info charts
         (longer ranges), refreshed at most every 5 minutes per range.
         On-chain wallet totals (when tracking is enabled) come from Blockchain.info with
@@ -807,6 +810,89 @@
     ((cTh(c) * Math.pow(10, 12) * 86400 * gcfg.blockReward) / (diff * Math.pow(2, 32)))
       * (1 - c.poolFeePct / 100);
 
+  // Past halvings as Unix ms. Future eras use the live height estimate.
+  const HALVING_MS = [
+    Date.UTC(2012, 10, 28, 15, 24, 38),
+    Date.UTC(2016,  6,  9, 16, 46, 13),
+    Date.UTC(2020,  4, 11, 19, 23, 43),
+    Date.UTC(2024,  3, 20,  0,  9, 27),
+  ];
+  function halvingsBefore(ms) {
+    let n = 0;
+    for (const t of HALVING_MS) {
+      if (ms >= t) n++;
+      else break;
+    }
+    const next = halvingInfo().dateMs;
+    if (ms >= next && next > HALVING_MS[HALVING_MS.length - 1]) n++;
+    return n;
+  }
+
+  // Historical slices follow subsidy eras unless the user overrode blockReward.
+  function rewardAt(ms) {
+    const canonicalNow = 50 / Math.pow(2, halvingsBefore(Date.now()));
+    if (Math.abs(gcfg.blockReward - canonicalNow) > 1e-12) return gcfg.blockReward;
+    return 50 / Math.pow(2, halvingsBefore(ms));
+  }
+
+  function dailyBtcAt(c, diff, reward) {
+    return ((cTh(c) * Math.pow(10, 12) * 86400 * reward) / (diff * Math.pow(2, 32)))
+      * (1 - c.poolFeePct / 100);
+  }
+
+  function usableEpochs(diffEpochs) {
+    return Array.isArray(diffEpochs) && diffEpochs.length > 0;
+  }
+
+  // Latest epoch active at tMs. Before the first epoch, use that first
+  // difficulty. After the last epoch timestamp, prefer live currentDiff.
+  function difficultyAt(tMs, currentDiff, diffEpochs) {
+    const first = diffEpochs[0], last = diffEpochs[diffEpochs.length - 1];
+    if (tMs < first.time * 1000) return first.difficulty;
+    if (tMs > last.time * 1000)
+      return (Number.isFinite(currentDiff) && currentDiff > 0) ? currentDiff : last.difficulty;
+    let lo = 0, hi = diffEpochs.length - 1, ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (diffEpochs[mid].time * 1000 <= tMs) { ans = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return diffEpochs[ans].difficulty;
+  }
+
+  // Integrate mined BTC from startDate to nowMs across difficulty epochs.
+  // Falls back to today's live rate times elapsed days when epochs are missing.
+  function cMinedToDateBtc(c, currentDiff, diffEpochs, nowMs) {
+    const startMs = cStart(c).getTime();
+    const elapsedDays = Math.max(0, (nowMs - startMs) / 86400000);
+    if (elapsedDays <= 0) return 0;
+    if (!usableEpochs(diffEpochs))
+      return cDailyBtc(c, currentDiff) * elapsedDays;
+
+    const points = [startMs];
+    for (const e of diffEpochs) {
+      const t = e.time * 1000;
+      if (t > startMs && t < nowMs) points.push(t);
+    }
+    for (const t of HALVING_MS) {
+      if (t > startMs && t < nowMs) points.push(t);
+    }
+    const nextHalving = halvingInfo().dateMs;
+    if (nextHalving > startMs && nextHalving < nowMs) points.push(nextHalving);
+    points.push(nowMs);
+    points.sort((a, b) => a - b);
+
+    let btc = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      const t0 = points[i], t1 = points[i + 1];
+      if (t1 <= t0) continue;
+      const diff = difficultyAt(t0, currentDiff, diffEpochs);
+      if (!(Number.isFinite(diff) && diff > 0)) continue;
+      btc += dailyBtcAt(c, diff, rewardAt(t0)) * ((t1 - t0) / 86400000);
+    }
+    return btc;
+  }
+
   const cMonthsIn   = c => cDays(c) / DAYS_PER_MONTH;
   const cMonthsLeft  = c => Math.max(0, c.termMonths - cMonthsIn(c));
 
@@ -858,6 +944,8 @@
   let priceLive = false, diffLive = false;
   let diffSource = null;    // which host answered for difficulty
   let blockHeight = null;   // drives the halving schedule
+  let diffEpochs = null;    // historical difficulty retargets, oldest first
+  let diffEpochsAt = 0;     // last successful historical fetch
 
   // ── Wallet state (addresses live in localStorage only — never in code) ─
   const WALLET_KEY = "btc-dashboard-wallet-addresses";
@@ -880,16 +968,17 @@
     const t = { cs, per: [], rigs: 0, th: 0, gross: 0, tax: 0, taxSched: 0, prepaid: 0,
                 dailyBtc: 0, estBtc: 0, estUsd: 0, estAfter: 0 };
     for (const c of cs) {
-      const dB = cDailyBtc(c, diff), d = cDays(c);
+      const dB = cDailyBtc(c, diff);
+      const mined = cMinedToDateBtc(c, diff, diffEpochs, Date.now());
       t.per.push({ c, dailyBtc: dB });
       t.rigs += c.machines; t.th += cTh(c);
       const ts = taxSplit(c);
       t.gross += c.grossCapital; t.tax += ts.earned; t.taxSched += ts.scheduled;
       t.prepaid += c.prepaidPower;
       if (cLive(c)) t.dailyBtc += dB;          // not-yet-activated rigs earn nothing today
-      t.estBtc   += dB * d;
-      t.estUsd   += dB * price * d;
-      t.estAfter += dB * price * d * (1 - c.miningTaxPct / 100);
+      t.estBtc   += mined;
+      t.estUsd   += mined * price;
+      t.estAfter += mined * price * (1 - c.miningTaxPct / 100);
     }
     return t;
   }
@@ -997,8 +1086,8 @@
     $("cfgSingleView").hidden = !sel;
     $("cfgAllView").hidden    = !!sel;
     if (sel) {
-      const sDaily = cDailyBtc(sel, diff), sDays = cDays(sel);
-      const sBtc = sDaily * sDays, sUsd = sBtc * price;
+      const sDays = cDays(sel);
+      const sBtc = cMinedToDateBtc(sel, diff, diffEpochs, Date.now()), sUsd = sBtc * price;
       const sAfter = sUsd * (1 - sel.miningTaxPct / 100), sTax = cTax(sel);
       $("tblHashrate").textContent   = cTh(sel).toLocaleString("en-US") + " TH/s";
       $("tblTaxSavings").textContent = fmtUsd(sTax);
@@ -1032,7 +1121,7 @@
     body.textContent = ""; foot.textContent = "";
     const tot = { rigs: 0, th: 0, gross: 0, tax: 0, usd: 0 };
     for (const c of contracts) {
-      const d = cDays(c), usd = cDailyBtc(c, diff) * price * d, tx = cTax(c);
+      const d = cDays(c), usd = cMinedToDateBtc(c, diff, diffEpochs, Date.now()) * price, tx = cTax(c);
       const tr = document.createElement("tr");
       [c.machines + " × " + c.minerModel,
        String(c.machines),
@@ -1442,6 +1531,58 @@
   const fetchDifficulty = () =>
     firstLiveValue("difficulty", DIFFICULTY_SOURCES, name => { diffSource = name; });
 
+  // Historical retargets change about every two weeks, so cache them and only
+  // refetch on a TTL or when live difficulty has moved off the latest epoch.
+  const DIFF_EPOCH_TTL = 5 * 60 * 1000;
+  const DIFF_EPOCH_SOURCES = [
+    "https://mempool.space/api/v1/mining/hashrate/all",
+    "https://mempool.space/api/v1/mining/hashrate/3y",
+  ];
+
+  function parseDiffEpochs(payload) {
+    const raw = Array.isArray(payload?.difficulty) ? payload.difficulty : [];
+    const epochs = [];
+    for (const e of raw) {
+      const time = Number(e?.time ?? e?.timestamp);
+      const difficulty = Number(e?.difficulty);
+      const height = Number(e?.height);
+      if (Number.isFinite(time) && time > 0 && Number.isFinite(difficulty) && difficulty > 0)
+        epochs.push({ time, difficulty, height: Number.isFinite(height) ? height : null });
+    }
+    if (!epochs.length) return null;
+    epochs.sort((a, b) => a.time - b.time);
+    return epochs;
+  }
+
+  function epochsNeedRefresh() {
+    if (!usableEpochs(diffEpochs)) return true;
+    if (Date.now() - diffEpochsAt >= DIFF_EPOCH_TTL) return true;
+    const last = diffEpochs[diffEpochs.length - 1].difficulty;
+    if (Number.isFinite(difficulty) && difficulty > 0 &&
+        Math.abs(difficulty - last) / last > 1e-9) return true;
+    return false;
+  }
+
+  async function fetchDiffEpochs() {
+    if (!epochsNeedRefresh()) return diffEpochs;
+    const errs = [];
+    for (const url of DIFF_EPOCH_SOURCES) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const parsed = parseDiffEpochs(await res.json());
+        if (!parsed) throw new Error("bad payload");
+        diffEpochs = parsed;
+        diffEpochsAt = Date.now();
+        return diffEpochs;
+      } catch (e) {
+        errs.push(url + ": " + e.message);
+      }
+    }
+    if (usableEpochs(diffEpochs)) return diffEpochs;   // keep last good history
+    throw new Error("difficulty history unavailable: " + errs.join("; "));
+  }
+
   // Block height drives the halving date. Without it the projection falls back
   // to a hardcoded halving, so it gets the same failover as difficulty.
   const HEIGHT_SOURCES = [
@@ -1845,11 +1986,22 @@
 
   async function refresh() {
     document.body.classList.add("refetching");
-    const [p, d, , h] = await Promise.allSettled(
-      [fetchPrice(), fetchDifficulty(), refreshWallet(), fetchBlockHeight()]);
+    const [p, d, , h, e] = await Promise.allSettled(
+      [fetchPrice(), fetchDifficulty(), refreshWallet(), fetchBlockHeight(), fetchDiffEpochs()]);
     if (p.status === "fulfilled") { btcPrice = p.value; priceLive = true; } else { priceLive = false; }
     if (d.status === "fulfilled") { difficulty = d.value; diffLive = true; } else { diffLive = false; }
     if (h.status === "fulfilled") blockHeight = h.value;   // falls back to an estimated date
+    if (e.status === "fulfilled" && usableEpochs(e.value)) {
+      diffEpochs = e.value;
+    }
+    // Live difficulty may have retargeted while history was fetched in parallel.
+    if (epochsNeedRefresh()) {
+      try {
+        const latest = await fetchDiffEpochs();
+        if (usableEpochs(latest)) diffEpochs = latest;
+      } catch (err) {}
+    }
+    // History is optional: a miss keeps the last good epochs, or the flat fallback.
     setStatus();
     render();
     loadChart();
